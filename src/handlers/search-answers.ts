@@ -1,5 +1,5 @@
-import type { SearchResult, SearchState, Unsearched, UnsearchedKind } from '../search-manager.js';
-import { SHOWN_TEXT_CHARS, MAX_OUTPUT_LINE_CHARS } from '../search-manager.js';
+import type { SearchResult, SearchState, Unsearched, UnsearchedKind } from '../local-search-manager.js';
+import { SHOWN_TEXT_CHARS, MAX_OUTPUT_LINE_CHARS } from '../local-search-manager.js';
 import type { ServerResult } from '../types.js';
 
 /**
