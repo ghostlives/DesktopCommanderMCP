@@ -1,0 +1,31 @@
+{
+  "name": "@gsolutions/desktop-commander-lean",
+  "version": "0.3.5",
+  "private": true,
+  "description": "Local stdio profile of Desktop Commander",
+  "type": "module",
+  "license": "MIT",
+  "author": "Eduards Ruzga",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ghostlives/DesktopCommanderMCP.git",
+    "directory": "lean"
+  },
+  "engines": { "node": ">=22.12.0" },
+  "bin": { "desktop-commander-lean": "dist/lean/index.js" },
+  "files": ["dist/**/*.js", "CAPABILITIES.json", "LICENSE"],
+  "scripts": {
+    "verify:source": "node verify-source.cjs",
+    "build": "node build.cjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fastest-levenshtein": "^1.0.16",
+    "isbinaryfile": "^5.0.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^6.0.3"
+  }
+}
