@@ -1,0 +1,34 @@
+{
+  "transport": "stdio",
+  "entry": "dist/lean/index.js",
+  "workspace": "single launcher-configured local directory",
+  "searchExecutable": "absolute ripgrep path supplied by the launcher",
+  "processPolicy": "optional launcher-defined executable and fixed arguments, managed sessions only",
+  "tools": {
+    "read_file": "Paginated local text read",
+    "write_file": "Local UTF-8 rewrite or append",
+    "edit_block": "Exact local UTF-8 text replacement with bounded fuzzy suggestions",
+    "create_directory": "Create workspace directories",
+    "list_directory": "List workspace entries",
+    "move_file": "Move or rename workspace entries",
+    "start_search": "Start local file-name or text-content search",
+    "get_more_search_results": "Page search results",
+    "stop_search": "Stop a managed search",
+    "list_searches": "List search sessions",
+    "start_process": "Start a named launcher-configured process",
+    "read_process_output": "Page managed process output",
+    "force_terminate": "Terminate a managed process tree",
+    "list_sessions": "List active managed process sessions"
+  },
+  "excluded": [
+    "URL reads",
+    "PDF and Office processing",
+    "raster image processing",
+    "upstream remote services and device enrollment",
+    "telemetry transport and tool usage tracking",
+    "installers and setup",
+    "upstream UI resources",
+    "caller-supplied shell commands and process input",
+    "arbitrary PID termination"
+  ]
+}

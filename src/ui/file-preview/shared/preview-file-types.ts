@@ -3,7 +3,8 @@
  */
 import path from 'path';
 
-export type PreviewFileType = 'markdown' | 'text' | 'html' | 'image' | 'directory' | 'unsupported';
+import type { PreviewFileType } from '../../../types.js';
+export type { PreviewFileType } from '../../../types.js';
 
 export const MARKDOWN_PREVIEW_EXTENSIONS = new Set(['.md', '.markdown', '.mdx']);
 export const HTML_PREVIEW_EXTENSIONS = new Set(['.html', '.htm']);
