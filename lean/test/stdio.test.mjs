@@ -143,6 +143,20 @@ test('lean MCP stdio contract and owned fixtures', { timeout: 60_000 }, async t 
         assert.equal(long.nextOffset, 1);
         assert.deepEqual((await ok('read_file', { path: 'long.txt', offset: 1 })).lines, ['needle short']);
 
+        // A valid file below the byte cap can have more than one million lines.
+        await fs.writeFile(path.join(root, 'dense.txt'), 'x\n'.repeat(1_000_001) + 'tail\n');
+        const dense = await ok('read_file', { path: 'dense.txt', offset: 1_000_000, length: 1 });
+        assert.deepEqual(dense.lines, ['x']);
+        assert.equal(dense.nextOffset, 1_000_001);
+        const denseTail = await ok('read_file', { path: 'dense.txt', offset: dense.nextOffset, length: 1 });
+        assert.deepEqual(denseTail.lines, ['tail']);
+        assert.equal(denseTail.nextOffset, null);
+        assert.deepEqual((await ok('read_file', { path: 'dense.txt', offset: -1_000_001, length: 1 })).lines, ['x']);
+        await denied('read_file', { path: 'dense.txt', offset: 10 * 1024 * 1024 + 1 }, 'INVALID_ARGUMENTS');
+        await denied('read_file', { path: 'dense.txt', offset: -(10 * 1024 * 1024 + 1) }, 'INVALID_ARGUMENTS');
+        await denied('get_more_search_results', { sessionId: 'missing', offset: 1_000_001 }, 'INVALID_ARGUMENTS');
+        await denied('read_process_output', { pid: 1, offset: 1_000_001 }, 'INVALID_ARGUMENTS');
+
         const search = await ok('start_search', { path: 'nested', pattern: 'needle' });
         const page = offset => ok('get_more_search_results', { sessionId: search.sessionId, offset, length: 1 });
         const p1 = await until(() => page(0), result => result.isComplete);

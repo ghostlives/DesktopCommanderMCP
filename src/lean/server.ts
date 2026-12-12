@@ -7,7 +7,7 @@ import { LeanError, publicError } from './errors.js';
 import { awaitCleanup } from './lifecycle.js';
 import { createProcesses } from './processes.js';
 import { createSearches } from './searches.js';
-import { createTextFiles } from './text-files.js';
+import { createTextFiles, maxTextBytes } from './text-files.js';
 import type { LaunchPolicy } from './policy.js';
 
 function text(value: string): CallToolResult {
@@ -34,6 +34,8 @@ function tool<T extends z.ZodObject>(
 
 const localPath = z.string().min(1).max(4_096);
 const position = z.number().int().min(-1_000_000).max(1_000_000).default(0);
+// Every line consumes at least one input byte; the file cap bounds valid cursors.
+const textPosition = z.number().int().min(-maxTextBytes).max(maxTextBytes).default(0);
 const pageSize = z.number().int().min(1).max(1_000).default(100);
 const sessionId = z.string().min(1).max(64);
 const pid = z.number().int().positive();
@@ -55,7 +57,7 @@ export function createLocalServer(policy: LaunchPolicy, report: (error: unknown)
 
     const tools = {
         read_file: tool('Read lines from a local text file.', z.strictObject({
-            path: localPath, offset: position, length: pageSize,
+            path: localPath, offset: textPosition, length: pageSize,
         }), async args => {
             const page = await files.readFile(args.path, args.offset, args.length);
             return structured(page, page.lines.join('\n'));
