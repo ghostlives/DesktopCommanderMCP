@@ -278,7 +278,7 @@ export class LocalSearchManager {
     const validPath = await this.validatePath(options.rootPath);
 
     // Build ripgrep arguments
-    const args = this.buildRipgrepArgs({ ...options, rootPath: validPath });
+    const args = LocalSearchManager.buildRipgrepArgs({ ...options, rootPath: validPath }, this.excludedContentExtensions);
 
     // Get ripgrep path with fallback resolution
     let rgPath: string;
@@ -599,14 +599,14 @@ export class LocalSearchManager {
    * file, unlike a content search for that same text
    */
   private isExactFilenameSearch(options: SearchSessionOptions): boolean {
-    return options.searchType === 'files' && this.isExactFilename(options.pattern, options.literalSearch);
+    return options.searchType === 'files' && LocalSearchManager.isExactFilename(options.pattern, options.literalSearch);
   }
 
   /**
    * Detect if pattern looks like an exact filename
    * (has file extension and no glob wildcards; a literal pattern has none)
    */
-  private isExactFilename(pattern: string, literal = false): boolean {
+  private static isExactFilename(pattern: string, literal = false): boolean {
     return /\.[a-zA-Z0-9]+$/.test(pattern) &&
            (literal || !this.isGlobPattern(pattern));
   }
@@ -614,7 +614,7 @@ export class LocalSearchManager {
   /**
    * Detect if pattern contains glob wildcards
    */
-  private isGlobPattern(pattern: string): boolean {
+  private static isGlobPattern(pattern: string): boolean {
     return pattern.includes('*') ||
            pattern.includes('?') ||
            pattern.includes('[') ||
@@ -647,7 +647,7 @@ export class LocalSearchManager {
     return includes.matchers.some(matches => matches(relativePath));
   }
 
-  private buildRipgrepArgs(options: SearchSessionOptions): string[] {
+  static buildRipgrepArgs(options: SearchSessionOptions, excludedContentExtensions: readonly string[]): string[] {
     // These arguments are the whole search: the user's ripgrep config file
     // (RIPGREP_CONFIG_PATH) must not add flags such as --hidden, --glob,
     // --max-count or --null that change what is found or the output parsed here
@@ -727,7 +727,7 @@ export class LocalSearchManager {
     } else {
       // Content search: terminate options before the pattern to prevent
       // patterns starting with '-' being interpreted as flags
-      for (const extension of this.excludedContentExtensions) {
+      for (const extension of excludedContentExtensions) {
         args.push('--iglob', '!*' + extension);
       }
       args.push('--', options.pattern, options.rootPath);

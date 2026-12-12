@@ -114,6 +114,8 @@ export class TerminalSessions {
     private readonly capture?: CaptureEvent,
     private readonly maxBufferedOutputChars = MAX_BUFFERED_OUTPUT_CHARS,
     private readonly maxCompletedSessions = 100,
+    private readonly maxLineChars = MAX_LINE_CHARS,
+    private readonly reportError: (message: string) => void = message => console.error(message),
   ) {}
 
   private sessions: Map<number, ManagedSession> = new Map();
@@ -175,7 +177,7 @@ export class TerminalSessions {
         forwardProcessError(err);
       } else {
         pendingProcessError = err;
-        console.error(`Process error for "${command}": ${err.message}`);
+        this.reportError(`Process error for "${command}": ${err.message}`);
       }
     });
 
@@ -463,10 +465,10 @@ export class TerminalSessions {
     // eviction can't bound — force-split so no line exceeds MAX_LINE_CHARS.
     // Each inserted break adds one separator to the joined length.
     let lastIndex = session.outputLines.length - 1;
-    while (session.outputLines[lastIndex].length > MAX_LINE_CHARS) {
+    while (session.outputLines[lastIndex].length > this.maxLineChars) {
       const overlong = session.outputLines[lastIndex];
-      session.outputLines[lastIndex] = overlong.slice(0, MAX_LINE_CHARS);
-      session.outputLines.push(overlong.slice(MAX_LINE_CHARS));
+      session.outputLines[lastIndex] = overlong.slice(0, this.maxLineChars);
+      session.outputLines.push(overlong.slice(this.maxLineChars));
       session.bufferedChars += 1;
       lastIndex++;
     }
