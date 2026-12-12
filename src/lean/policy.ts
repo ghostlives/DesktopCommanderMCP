@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { createPathValidator } from '../tools/path-validation.js';
+import { LeanError } from './errors.js';
 
 const configuration = z.strictObject({
     root: z.string().min(1),
@@ -65,12 +66,15 @@ export async function readLaunchPolicy(configPath: string) {
 
     const validate = createPathValidator(async () => [root], { requireAllowedDirs: true, caseSensitive: true });
     const validatePath: typeof validate = async (value, options) => {
-        const supplied = localPath(value);
-        const candidate = path.resolve(root, supplied);
-        if (!isInside(root, candidate) || (options?.entry && candidate === root)) {
-            throw new Error('Path is outside the configured workspace or names the workspace root for a move');
+        try {
+            const candidate = path.resolve(root, localPath(value));
+            if (!isInside(root, candidate) || (options?.entry && path.relative(root, candidate) === '')) {
+                throw new Error('Path is outside the workspace or names its root for a move');
+            }
+            return localPath(await validate(candidate, options));
+        } catch (error) {
+            throw new LeanError('PATH_DENIED', error);
         }
-        return localPath(await validate(candidate, options));
     };
     return { root, ripgrep, commands, validatePath };
 }

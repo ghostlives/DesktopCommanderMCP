@@ -1,20 +1,25 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { LocalSearchManager } from '../local-search-manager.js';
-import { startSearchAnswer, searchResultsAnswer } from '../handlers/search-answers.js';
-import { createDirectoryOperations } from '../tools/directory-operations.js';
-import { replaceText } from '../tools/text-edit.js';
 import { VERSION } from '../version.js';
+import { createDirectories } from './directories.js';
+import { LeanError, publicError } from './errors.js';
+import { awaitCleanup } from './lifecycle.js';
 import { createProcesses } from './processes.js';
-import { processEnvironment } from './process-environment.js';
-import { createTextFiles, excludedContentExtensions } from './text-files.js';
+import { createSearches } from './searches.js';
+import { createTextFiles, maxTextBytes } from './text-files.js';
 import type { LaunchPolicy } from './policy.js';
 
 function text(value: string): CallToolResult {
-    const limit = 1_000_000;
-    const bounded = value.length <= limit ? value : value.slice(0, limit) + '\n[Output truncated]';
-    return { content: [{ type: 'text', text: bounded }] };
+    return { content: [{ type: 'text', text: value }] };
+}
+
+function structured(value: Record<string, unknown>, message = JSON.stringify(value)): CallToolResult {
+    return { ...text(message), structuredContent: value };
+}
+
+function failure(error: LeanError): CallToolResult {
+    return { ...structured({ code: error.code }, error.message), isError: true };
 }
 
 function tool<T extends z.ZodObject>(
@@ -27,26 +32,36 @@ function tool<T extends z.ZodObject>(
     };
 }
 
-const localPath = z.string().min(1);
+const localPath = z.string().min(1).max(4_096);
 const position = z.number().int().min(-1_000_000).max(1_000_000).default(0);
+// Every line consumes at least one input byte; the file cap bounds valid cursors.
+const textPosition = z.number().int().min(-maxTextBytes).max(maxTextBytes).default(0);
 const pageSize = z.number().int().min(1).max(1_000).default(100);
-const sessionId = z.string().min(1);
+const sessionId = z.string().min(1).max(64);
 const pid = z.number().int().positive();
 const noArgs = z.strictObject({});
 
-export function createLocalServer(policy: LaunchPolicy) {
+export function createLocalServer(policy: LaunchPolicy, report: (error: unknown) => void = () => {}) {
     const server = new Server({ name: 'desktop-commander-lean', version: VERSION }, { capabilities: { tools: {} } });
     const files = createTextFiles(policy.validatePath);
-    const directories = createDirectoryOperations(policy.validatePath);
-    const searches = new LocalSearchManager(
-        policy.validatePath, async () => policy.ripgrep, undefined, excludedContentExtensions, processEnvironment(),
-    );
-    const processes = createProcesses(policy);
+    const directories = createDirectories(policy.validatePath);
+    const searches = createSearches(policy.ripgrep, policy.root, options => options.searchType === 'content'
+        ? files.searchPath(options.rootPath)
+        : policy.validatePath(options.rootPath), report);
+    const processes = createProcesses(policy, report);
+    const calls = new Set<Promise<CallToolResult>>();
+    const mutations = new Set(['write_file', 'edit_block', 'create_directory', 'move_file']);
+    let mutating = false;
+    let closing = false;
+    let shutdown: Promise<void> | undefined;
 
     const tools = {
         read_file: tool('Read lines from a local text file.', z.strictObject({
-            path: localPath, offset: position, length: pageSize,
-        }), async args => text(String((await files.readFile(args.path, args.offset, args.length)).content))),
+            path: localPath, offset: textPosition, length: pageSize,
+        }), async args => {
+            const page = await files.readFile(args.path, args.offset, args.length);
+            return structured(page, page.lines.join('\n'));
+        }),
         write_file: tool('Write or append UTF-8 text to a local file.', z.strictObject({
             path: localPath, content: z.string().max(1_000_000), mode: z.enum(['rewrite', 'append']).default('rewrite'),
         }), async args => {
@@ -57,80 +72,94 @@ export function createLocalServer(policy: LaunchPolicy) {
             file_path: localPath, old_string: z.string().min(1).max(100_000),
             new_string: z.string().max(1_000_000), expected_replacements: z.number().int().positive().max(1_000).default(1),
         }), async args => {
-            const answer = await replaceText({
-                readText: files.readForEdit, writeText: files.writeText, getWriteLineLimit: async () => 50,
-            }, args.file_path, { search: args.old_string, replace: args.new_string }, args.expected_replacements);
-            return text(answer.content.map(item => item.text).join('\n'));
+            const answer = await files.edit(args.file_path, args.old_string, args.new_string, args.expected_replacements);
+            const result = structured(answer);
+            return { ...result, isError: answer.outcome !== 'applied' };
         }),
         create_directory: tool('Create a local directory.', z.strictObject({ path: localPath }), async args => {
-            await directories.createDirectory(args.path);
+            await directories.create(args.path);
             return text('Directory created');
         }),
         list_directory: tool('List entries in a local directory.', z.strictObject({
             path: localPath, depth: z.number().int().min(1).max(5).default(2),
-        }), async args => text((await directories.listDirectory(args.path, args.depth)).join('\n'))),
+        }), async args => structured(await directories.list(args.path, args.depth))),
         move_file: tool('Rename or move a local workspace entry.', z.strictObject({
             source: localPath, destination: localPath,
         }), async args => {
-            await directories.moveFile(args.source, args.destination);
+            await directories.move(args.source, args.destination);
             return text('Entry moved');
         }),
         start_search: tool('Start a local file-name or text-content search.', z.strictObject({
-            path: localPath, pattern: z.string().min(1).max(4_096),
+            path: localPath, pattern: z.string().min(1).max(4_096).refine(value => !value.includes('\0')),
             searchType: z.enum(['files', 'content']).default('content'),
-            filePattern: z.string().max(4_096).optional(), ignoreCase: z.boolean().default(true),
+            filePattern: z.string().max(4_096).refine(value => !value.includes('\0')).optional(), ignoreCase: z.boolean().default(true),
             includeHidden: z.boolean().default(false), literalSearch: z.boolean().default(true),
             maxResults: z.number().int().min(1).max(5_000).default(1_000),
             contextLines: z.number().int().min(0).max(10).default(0),
             timeout_ms: z.number().int().min(100).max(60_000).default(15_000),
-        }), async args => {
-            const searchPath = args.searchType === 'content'
-                ? await files.searchPath(args.path)
-                : await policy.validatePath(args.path);
-            const result = await searches.startSearch({ ...args, rootPath: searchPath, timeout: args.timeout_ms });
-            const answer = startSearchAnswer(result, args);
-            return {
-                ...text(answer.content.map(item => item.text).join('\n')),
-                isError: answer.isError,
-                structuredContent: { sessionId: result.sessionId, outcome: result.outcome },
-            };
-        }),
+        }), async args => structured(await searches.start({ ...args, rootPath: args.path, timeout: args.timeout_ms }))),
         get_more_search_results: tool('Read a page of search results.', z.strictObject({
             sessionId, offset: position, length: pageSize,
         }), args => {
-            const answer = searchResultsAnswer(searches.readSearchResults(args.sessionId, args.offset, args.length), args.offset);
-            return { ...text(answer.content.map(item => item.text).join('\n')), isError: answer.isError };
+            const page = searches.read(args.sessionId, args.offset, args.length);
+            if (page.outcome === 'failed' && page.isComplete) {
+                return { ...structured({ ...page, code: 'SEARCH_FAILED' }), isError: true };
+            }
+            return structured(page);
         }),
         stop_search: tool('Stop a local search session.', z.strictObject({ sessionId }), args =>
-            text(searches.terminateSearch(args.sessionId) ? 'Search stopped' : 'Search is no longer running')),
+            structured(searches.stop(args.sessionId))),
         list_searches: tool('List local search sessions.', noArgs, () =>
-            text(JSON.stringify(searches.listSearchSessions()))),
+            structured({ sessions: searches.list() })),
         start_process: tool('Start a command configured by the local launcher.', z.strictObject({
             name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
             timeout_ms: z.number().int().min(0).max(5_000).default(1_000),
-        }), async args => text(JSON.stringify(await processes.start(args.name, args.timeout_ms)))),
+        }), async args => structured(await processes.start(args.name, args.timeout_ms))),
         read_process_output: tool('Read output from a managed process session.', z.strictObject({
             pid, offset: position, length: pageSize,
-        }), args => text(JSON.stringify(processes.read(args.pid, args.offset, args.length)))),
+        }), args => {
+            const { lines, ...page } = processes.read(args.pid, args.offset, args.length);
+            return structured({ ...page, lines: lines.map(line => line.endsWith('\r') ? line.slice(0, -1) : line) });
+        }),
         force_terminate: tool('Terminate a managed process tree.', z.strictObject({ pid }),
-            async args => text(await processes.stop(args.pid))),
-        list_sessions: tool('List active managed process sessions.', noArgs, () => text(JSON.stringify(processes.list()))),
+            async args => structured(await processes.stop(args.pid))),
+        list_sessions: tool('List active managed process sessions.', noArgs, () => structured({ sessions: processes.list() })),
     };
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
         tools: Object.entries(tools).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema })),
     }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-        if (!Object.prototype.hasOwnProperty.call(tools, params.name)) return { ...text('Unknown local tool'), isError: true };
+        if (closing) return failure(new LeanError('SHUTTING_DOWN'));
+        if (!Object.prototype.hasOwnProperty.call(tools, params.name)) return failure(new LeanError('UNKNOWN_TOOL'));
+        const mutation = mutations.has(params.name);
+        if (calls.size >= 8 || (mutation && mutating)) return failure(new LeanError('RESOURCE_LIMIT'));
+        if (mutation) mutating = true;
+        const call = Promise.resolve().then(() => tools[params.name as keyof typeof tools].invoke(params.arguments ?? {}));
+        calls.add(call);
         try {
-            return await tools[params.name as keyof typeof tools].invoke(params.arguments ?? {});
+            return await call;
         } catch (error) {
-            return { ...text(error instanceof Error ? error.message : String(error)), isError: true };
+            if (error instanceof z.ZodError) return failure(new LeanError('INVALID_ARGUMENTS'));
+            const safe = publicError(error);
+            if (safe.cause !== undefined) report(safe.cause);
+            return failure(safe);
+        } finally {
+            calls.delete(call);
+            if (mutation) mutating = false;
         }
     });
-    async function dispose() {
-        searches.dispose();
-        await processes.dispose();
+    function dispose() {
+        if (shutdown) return shutdown;
+        closing = true;
+        shutdown = Promise.allSettled([
+            searches.dispose(),
+            processes.dispose(),
+            awaitCleanup(Promise.allSettled(calls), 15_000),
+        ]).then(results => {
+            if (results.some(result => result.status === 'rejected')) throw new LeanError('TERMINATION_FAILED');
+        });
+        return shutdown;
     }
     return { server, dispose };
 }
