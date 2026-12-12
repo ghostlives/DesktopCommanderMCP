@@ -39,6 +39,11 @@ const EXIT_WAIT_MS = 2000;
 const COMMAND_TIMEOUT_MS = 10000;
 const POLL_MS = 50;
 
+interface TerminationOptions {
+  report: (message: string) => void;
+  environment: NodeJS.ProcessEnv;
+}
+
 const isWindows = (): boolean => process.platform === 'win32';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -63,18 +68,31 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
 }
 
 /** Runs a system command to completion: resolves its stdout, rejects with why it failed */
-function runCommand(file: string, args: string[]): Promise<string> {
+function runCommand(file: string, args: string[], options?: TerminationOptions): Promise<string> {
   const command = [file, ...args].join(' ');
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: options?.environment });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`${command} did not finish within ${COMMAND_TIMEOUT_MS}ms`));
     }, COMMAND_TIMEOUT_MS);
-    child.stdout.on('data', (data) => { stdout += data; });
-    child.stderr.on('data', (data) => { stderr += data; });
+    let bytes = 0;
+    let limited = false;
+    function keep(data: Buffer, stream: 'stdout' | 'stderr') {
+      if (limited) return;
+      if (options && (bytes += data.length) > 1024 * 1024) {
+        limited = true;
+        child.kill();
+        reject(new Error('Process cleanup helper exceeded its output limit'));
+        return;
+      }
+      if (stream === 'stdout') stdout += data.toString();
+      else stderr += data.toString();
+    }
+    child.stdout.on('data', (data: Buffer) => keep(data, 'stdout'));
+    child.stderr.on('data', (data: Buffer) => keep(data, 'stderr'));
     // After a spawn error 'close' follows too; the promise keeps the first reason
     child.once('error', (error) => {
       clearTimeout(timer);
@@ -93,9 +111,9 @@ function runCommand(file: string, args: string[]): Promise<string> {
 }
 
 /** macOS/Linux: every running process's children, from one ps snapshot */
-async function snapshotChildren(): Promise<Map<number, number[]>> {
+async function snapshotChildren(options?: TerminationOptions): Promise<Map<number, number[]>> {
   // -A: all processes; -o pid=,ppid=: just those columns, no header. The same on macOS and Linux ps.
-  const output = await runCommand('ps', ['-A', '-o', 'pid=,ppid=']);
+  const output = await runCommand(options ? '/bin/ps' : 'ps', ['-A', '-o', 'pid=,ppid='], options);
   const children = new Map<number, number[]>();
   for (const line of output.split('\n')) {
     const [pid, ppid] = line.trim().split(/\s+/).map(Number);
@@ -156,12 +174,13 @@ async function waitUntilGone(pids: Iterable<number>, timeoutMs: number): Promise
 }
 
 /** macOS/Linux: SIGTERM to `root` and its descendants, then SIGKILL to whatever of the tree still runs */
-async function endPosixTree(root: number): Promise<void> {
-  const tree = withDescendants([root], await snapshotChildren());
+async function endPosixTree(root: number, options?: TerminationOptions): Promise<void> {
+  const tree = withDescendants([root], await snapshotChildren(options));
   const failures = signalAll(tree, 'SIGTERM');
   if (!(await waitUntilGone(tree, TERMINATE_GRACE_MS))) {
-    const current = withDescendants(tree, await snapshotChildren());
+    const current = withDescendants(tree, await snapshotChildren(options));
     failures.push(...signalAll([...current].filter(isRunning), 'SIGKILL'));
+    if (options && !(await waitUntilGone(current, EXIT_WAIT_MS))) failures.push('A managed process still runs');
   }
   if (failures.length > 0) {
     throw new Error(failures.join('; '));
@@ -189,8 +208,8 @@ export async function terminatePid(pid: number): Promise<void> {
 }
 
 /** Windows: taskkill from the Windows directory rather than PATH, which a client may launch us with broken (see #481) */
-function taskkillPath(): string {
-  return path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+function taskkillPath(environment = process.env): string {
+  return path.join(environment.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
 }
 
 /**
@@ -198,16 +217,18 @@ function taskkillPath(): string {
  * true, or false if some could not be ended (why is logged, and the root is
  * then killed on its own if it still runs). Never rejects.
  */
-export async function terminateProcessTree(child: ChildProcess): Promise<boolean> {
+export async function terminateProcessTree(child: ChildProcess, options?: TerminationOptions): Promise<boolean> {
   const pid = child.pid;
   if (pid === undefined || hasExited(child)) return true;
 
   let failure: string | undefined;
   try {
     if (isWindows()) {
-      await runCommand(taskkillPath(), ['/PID', String(pid), '/T', '/F']);
+      const executable = taskkillPath(options?.environment);
+      if (options && !path.isAbsolute(executable)) throw new Error('Expected an absolute system cleanup helper');
+      await runCommand(executable, ['/PID', String(pid), '/T', '/F'], options);
     } else {
-      await endPosixTree(pid);
+      await endPosixTree(pid, options);
     }
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -217,7 +238,7 @@ export async function terminateProcessTree(child: ChildProcess): Promise<boolean
     failure = [failure, `PID ${pid} still runs ${EXIT_WAIT_MS}ms after being killed`].filter(Boolean).join('; ');
   }
   if (failure) {
-    logger.error(`Could not end every process of PID ${pid}: ${failure}`);
+    (options?.report ?? logger.error)(`Could not end every process of PID ${pid}: ${failure}`);
     return false;
   }
   return true;

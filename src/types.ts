@@ -1,6 +1,5 @@
 import { ChildProcess } from 'child_process';
 import { FilteredStdioServerTransport } from './custom-stdio.js';
-import type { PreviewFileType } from './ui/file-preview/shared/preview-file-types.js';
 
 declare global {
   var mcpTransport: FilteredStdioServerTransport | undefined;
@@ -74,6 +73,8 @@ export interface ServerResponseContent {
   data?: string;
   mimeType?: string;
 }
+
+export type PreviewFileType = 'markdown' | 'text' | 'html' | 'image' | 'directory' | 'unsupported';
 
 export interface FilePreviewStructuredContent {
   fileName: string;

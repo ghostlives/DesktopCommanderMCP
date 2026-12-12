@@ -5,7 +5,7 @@ import { createServer } from 'node:tls';
 import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
-import aedes from 'aedes';
+import { Aedes } from 'aedes';
 import { connectAsync } from 'mqtt';
 import forge from 'node-forge';
 
@@ -53,7 +53,7 @@ https.request = (options, onResponse) => {
 syncBuiltinESMExports();
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '0';
 
-const broker = aedes();
+const broker = await Aedes.createBroker();
 const sockets = new Set();
 // A throwaway CA keeps the test on the TLS path without changing the machine trust store.
 function certificate(isCa, issuer) {

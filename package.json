@@ -140,13 +140,12 @@
     "@types/node": "^20.19.43",
     "@types/node-forge": "1.3.14",
     "@types/proper-lockfile": "^4.1.4",
-    "aedes": "0.51.3",
+    "aedes": "^1.1.1",
     "c8": "^12.0.0",
     "commander": "^13.1.0",
     "esbuild": "^0.28.2",
     "js-tiktoken": "^1.0.21",
     "jsdom": "^26.1.0",
-    "nexe": "^5.0.0-beta.4",
     "nodemon": "^3.1.14",
     "shx": "^0.4.0",
     "ts-node": "^10.9.2",
@@ -160,8 +159,15 @@
     },
     "proxy-addr": "^2.0.8",
     "argparse": "^2.0.1",
+    "external-editor@3.1.0": {
+      "tmp": "^0.2.6"
+    },
+    "test-exclude@8.0.0": {
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.10"
+    },
     "nodemon": {
-      "minimatch": "11.0.9"
+      "minimatch": "^11.0.10"
     }
   }
 }
